@@ -946,7 +946,9 @@ details.acc .acc-b{padding:4px 2px 18px}
 
 
 // ═══ CONFIG ═══
-var MSG_BIN='69efcf8736566621a8fb341e',CLIENTS_BIN='69efcc82856a6821897cc233',JBKEY='$2a$10$H/fTo.AwPWr.044IVk/qoOQeZHgnUicO63Oobmk2KqcOUB7LFSGym';
+var MSG_BIN='69efcf8736566621a8fb341e',CLIENTS_BIN='69efcc82856a6821897cc233';
+var PG='https://caremma-hub.pages.dev/pg', PG_TOKEN=null;
+function pgH(extra){var h=extra||{};if(PG_TOKEN)h['Authorization']='Bearer '+PG_TOKEN;return h;}
 
 // Fichier publié par le CRM (module "Publications") via l'API GitHub Contents.
 // Format confirmé : { updated, items:[{id,ts,titre,date,contenu,url,type}] }
@@ -1030,9 +1032,10 @@ function _jbSleep(ms){return new Promise(function(res){setTimeout(res,ms);});}
 // 6 tentatives, attente croissante : 900ms, 1.8s, 3.6s, 7.2s, 14.4s.
 function jbGet(id,_try){
   _try=_try||0;
-  return fetch('https://api.jsonbin.io/v3/b/'+id+'/latest',{
-    headers:{'X-Master-Key':JBKEY,'X-Bin-Meta':'false'}
+  return fetch(PG+'/jb/b/'+id+'/latest',{
+    headers:pgH({'X-Bin-Meta':'false'})
   }).then(function(r){
+    if(r.status===401){ pgExpired(); throw new Error('session'); }
     if(!r.ok){
       var limited=(r.status===403||r.status===429);
       if(limited&&_try<5){
@@ -1050,9 +1053,9 @@ function jbGet(id,_try){
   });
 }
 function jbPut(id,data){
-  return fetch('https://api.jsonbin.io/v3/b/'+id,{
+  return fetch(PG+'/jb/b/'+id,{
     method:'PUT',
-    headers:{'Content-Type':'application/json','X-Master-Key':JBKEY},
+    headers:pgH({'Content-Type':'application/json'}),
     body:JSON.stringify(data)
   }).then(function(r){if(!r.ok)throw new Error('JB PUT '+r.status);return r.json();});
 }
@@ -1080,8 +1083,8 @@ function resetSession(){
 }
 
 // ═══ AUTH ═══
+function pgExpired(){ if(!CLIENT) return; logout(); toast('Session expirée — reconnectez-vous.','warn'); }
 function doLogin(){
-  // (accès dev supprimé — tout accès passe désormais par mot de passe ou code serveur)
   var email=(document.getElementById('li-email').value||'').trim().toLowerCase();
   var code=(document.getElementById('li-code').value||'').trim();
   var errEl=document.getElementById('login-err');
@@ -1089,54 +1092,72 @@ function doLogin(){
   errEl.style.display='none';
   if(!email||!code){errEl.style.display='block';errEl.textContent='Veuillez remplir tous les champs.';return;}
   btn.textContent='Vérification...';btn.disabled=true;
-
-  // 1. Mot de passe local
-  var stored=localStorage.getItem('caremma_auth_'+eKey(email));
-  if(stored){
-    try{
-      var a=JSON.parse(stored);
-      if(a.password===code){
-        CLIENT=Object.assign({email:email,prenom:a.prenom||'',nom:a.nom||'',docs:[],msgs:[],parcoursData:{},rapports:[],rapportsVus:[],notes:[],patrimoineDeclare:[],objectifPerso:null,streakMonths:[]},a.clientData||{});
-        var saved=localStorage.getItem('caremma_c_'+eKey(email));
-        if(saved)try{CLIENT=Object.assign(CLIENT,JSON.parse(saved));}catch(e){}
-        btn.textContent='Accéder à mon espace →';btn.disabled=false;
-        startApp();return;
-      }
-    }catch(e){}
-  }
-
-  // 2. Code JSONBin
-  jbGet(CLIENTS_BIN).then(function(data){
-    var clients=data.clients||[];
-    var match=clients.find(function(c){return c.email.toLowerCase()===email&&c.code===code;});
-    if(!match){
-      errEl.style.display='block';errEl.textContent='Email ou code incorrect.';
-      btn.textContent='Accéder à mon espace →';btn.disabled=false;return;
-    }
-    CLIENT={email:match.email,prenom:match.prenom||'',nom:match.nom||'',docs:[],msgs:[],parcoursData:{},rapports:[],rapportsVus:[],notes:[],patrimoineDeclare:[],objectifPerso:null,streakMonths:[]};
+  function done(){btn.textContent='Accéder à mon espace →';btn.disabled=false;}
+  fetch(PG+'/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:email,code:code})})
+  .then(function(r){return r.json().then(function(j){return {st:r.status,j:j};});})
+  .then(function(res){
+    done();
+    if(res.st===429){errEl.style.display='block';errEl.textContent=res.j.message||'Trop d’essais. Réessayez dans 15 minutes.';return;}
+    if(res.st!==200||!res.j.token){errEl.style.display='block';errEl.textContent='Email, code ou mot de passe incorrect.';return;}
+    PG_TOKEN=res.j.token;
+    var c=res.j.client||{};
+    CLIENT={email:c.email||email,prenom:c.prenom||'',nom:c.nom||'',docs:[],msgs:[],parcoursData:{},rapports:[],rapportsVus:[],notes:[],patrimoineDeclare:[],objectifPerso:null,streakMonths:[]};
     var saved=localStorage.getItem('caremma_c_'+eKey(email));
     if(saved)try{CLIENT=Object.assign(CLIENT,JSON.parse(saved));}catch(e){}
-    btn.textContent='Accéder à mon espace →';btn.disabled=false;
+    try{localStorage.removeItem('caremma_auth_'+eKey(email));}catch(e){}   /* ancien mot de passe stocké en clair sur l'appareil */
+    if(res.j.via==='reset'){ showSetPwd(true); return; }
     startApp();
-  }).catch(function(){
-    errEl.style.display='block';errEl.textContent='Erreur de connexion. Réessayez.';
-    btn.textContent='Accéder à mon espace →';btn.disabled=false;
-  });
+  })
+  .catch(function(){done();errEl.style.display='block';errEl.textContent='Connexion impossible pour le moment. Réessayez dans un instant.';});
 }
 
+// ═══ MOT DE PASSE OUBLIÉ ═══
+function showForgot(on){
+  document.getElementById('login-main').style.display=on?'none':'block';
+  document.getElementById('login-forgot').style.display=on?'block':'none';
+  if(on){var e=document.getElementById('li-email').value; if(e) document.getElementById('fg-email').value=e;
+    document.getElementById('fg-msg').style.display='none'; document.getElementById('fg-email').focus();}
+}
+function doForgot(){
+  var email=(document.getElementById('fg-email').value||'').trim().toLowerCase();
+  var msg=document.getElementById('fg-msg'), btn=document.getElementById('fg-btn');
+  function say(t,ok){msg.style.display='block';msg.className='login-err'+(ok?' ok':'');msg.textContent=t;}
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)){say('Indiquez une adresse e-mail valide.');return;}
+  btn.disabled=true;btn.textContent='Envoi…';
+  fetch(PG+'/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:email})})
+  .then(function(r){return r.json().then(function(j){return {st:r.status,j:j};});})
+  .then(function(res){
+    btn.disabled=false;btn.textContent='Recevoir un nouveau code →';
+    if(res.st===200){ say('Si un compte existe pour cette adresse, un nouveau code vient de vous être envoyé par e-mail. Pensez à vérifier vos courriers indésirables.',true);
+      document.getElementById('li-email').value=email; document.getElementById('li-code').value=''; }
+    else say(res.j.message||'Envoi impossible pour le moment. Contactez votre conseiller.');
+  })
+  .catch(function(){btn.disabled=false;btn.textContent='Recevoir un nouveau code →';say('Envoi impossible pour le moment. Réessayez dans un instant.');});
+}
+function showSetPwd(fromReset){
+  document.getElementById('login-screen').style.display='none';
+  var s=document.getElementById('setpwd-screen'); s.style.display='flex';
+  var sub=document.getElementById('sp-sub'); if(sub) sub.textContent=fromReset?'Votre nouveau code est valide. Choisissez maintenant votre mot de passe personnel (8 caractères minimum).':'Choisissez votre mot de passe personnel (8 caractères minimum).';
+  setTimeout(function(){var i=document.getElementById('sp-p1');if(i)i.focus();},50);
+}
 function setPassword(){
   var p1=document.getElementById('sp-p1').value;
   var p2=document.getElementById('sp-p2').value;
   var err=document.getElementById('sp-err');
-  if(!p1||p1.length<6||p1!==p2){err.style.display='block';err.textContent='Mots de passe incorrects ou trop courts.';return;}
+  if(!p1||p1.length<8){err.style.display='block';err.textContent='8 caractères minimum.';return;}
+  if(p1!==p2){err.style.display='block';err.textContent='Les deux mots de passe ne sont pas identiques.';return;}
   err.style.display='none';
-  localStorage.setItem('caremma_auth_'+eKey(CLIENT.email),JSON.stringify({password:p1,prenom:CLIENT.prenom,nom:CLIENT.nom,clientData:CLIENT}));
-  document.getElementById('setpwd-screen').style.display='none';
-  startApp();toast('Mot de passe créé ✓','success');
+  fetch(PG+'/setpwd',{method:'POST',headers:pgH({'Content-Type':'application/json'}),body:JSON.stringify({password:p1})})
+  .then(function(r){ if(!r.ok) throw new Error(r.status);
+    document.getElementById('sp-p1').value='';document.getElementById('sp-p2').value='';
+    document.getElementById('setpwd-screen').style.display='none';
+    startApp();toast('Mot de passe enregistré ✓','success'); })
+  .catch(function(){err.style.display='block';err.textContent='Enregistrement impossible. Réessayez.';});
 }
+function skipSetPwd(){ document.getElementById('setpwd-screen').style.display='none'; startApp(); }
 
 function logout(){
-  clearInterval(_sessionTimer);CLIENT=null;
+  clearInterval(_sessionTimer);CLIENT=null;PG_TOKEN=null;
   document.getElementById('app').style.display='none';
   document.getElementById('login-screen').style.display='flex';
   document.getElementById('li-code').value='';
@@ -3201,9 +3222,9 @@ async function generateAndUploadSignedPdf(signedDoc, sigData, sigDate, sigLieu){
     for(var i=0;i<b64.length;i+=CHUNK_SIZE) chunkStrings.push(b64.slice(i,i+CHUNK_SIZE));
     var chunkIds=[];
     for(var ci=0; ci<chunkStrings.length; ci++){
-      var r=await fetch('https://api.jsonbin.io/v3/b',{
+      var r=await fetch(PG+'/jb/b',{
         method:'POST',
-        headers:{'Content-Type':'application/json','X-Master-Key':JBKEY},
+        headers:pgH({'Content-Type':'application/json'}),
         body:JSON.stringify({i:ci, c:chunkStrings[ci]})
       });
       if(!r.ok) throw new Error('Échec envoi morceau '+(ci+1)+'/'+chunkStrings.length);
@@ -3897,16 +3918,28 @@ async function sendEmailJS(serviceId, templateId, params){
       <div class="login-name">Caremma Finance</div>
       <div class="login-orias">Conseil en Investissement · ORIAS 24007767</div>
     </div>
+    <div id="login-main">
     <div class="login-h">Votre espace client</div>
     <div class="login-sub">Connectez-vous avec votre adresse email et le code reçu par email, ou votre mot de passe.</div>
     <div class="login-err" id="login-err"></div>
     <label class="lbl">Adresse email</label>
     <input class="linput" id="li-email" type="email" placeholder="prenom.nom@email.fr" autocomplete="email">
-    <label class="lbl">Code ou mot de passe</label>
+    <label class="lbl">Code d’accès ou mot de passe</label>
     <input class="linput" id="li-code" type="password" placeholder="••••••" autocomplete="current-password"
       onkeydown="if(event.key==='Enter')doLogin()">
     <button class="login-btn" id="login-btn" onclick="doLogin()">Accéder à mon espace →</button>
+    <div class="login-forgot-link"><a href="#" onclick="showForgot(true);return false">Mot de passe oublié ?</a></div>
     <div class="login-foot">Pas encore de compte ? Contactez votre conseiller.</div>
+    </div>
+    <div id="login-forgot" style="display:none">
+      <div class="login-h">Mot de passe oublié</div>
+      <div class="login-sub">Indiquez l’adresse e-mail de votre espace client : vous recevrez un nouveau code d’accès, puis vous pourrez choisir un nouveau mot de passe.</div>
+      <div class="login-err" id="fg-msg"></div>
+      <label class="lbl">Adresse email</label>
+      <input class="linput" id="fg-email" type="email" placeholder="prenom.nom@email.fr" autocomplete="email" onkeydown="if(event.key==='Enter')doForgot()">
+      <button class="login-btn" id="fg-btn" onclick="doForgot()">Recevoir un nouveau code →</button>
+      <div class="login-forgot-link"><a href="#" onclick="showForgot(false);return false">← Retour à la connexion</a></div>
+    </div>
   </div>
   </div>
 </div>
@@ -3918,14 +3951,15 @@ async function sendEmailJS(serviceId, templateId, params){
       <div class="login-mark"><svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Caremma Finance"><defs><linearGradient id="cfgL2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1E2B47"/><stop offset="1" stop-color="#0F1A30"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#cfgL2)"/><rect x="5" y="5" width="54" height="54" rx="11" fill="none" stroke="#A9823F" stroke-opacity="0.6" stroke-width="1.5"/><text x="32" y="34" text-anchor="middle" dominant-baseline="central" font-family="Georgia,'Times New Roman',serif" font-size="27" font-weight="700" letter-spacing="0.5" fill="#C9A84C">CF</text></svg></div>
       <div class="login-name">Caremma Finance</div>
     </div>
-    <div class="login-h">Première connexion</div>
-    <div class="login-sub">Créez votre mot de passe personnel (minimum 6 caractères).</div>
+    <div class="login-h">Votre mot de passe</div>
+    <div class="login-sub" id="sp-sub">Choisissez votre mot de passe personnel (8 caractères minimum).</div>
     <div class="login-err" id="sp-err"></div>
     <label class="lbl">Nouveau mot de passe</label>
     <input class="linput" id="sp-p1" type="password" placeholder="••••••">
     <label class="lbl">Confirmer</label>
     <input class="linput" id="sp-p2" type="password" placeholder="••••••" onkeydown="if(event.key==='Enter')setPassword()">
-    <button class="login-btn" onclick="setPassword()">Confirmer →</button>
+    <button class="login-btn" onclick="setPassword()">Enregistrer mon mot de passe →</button>
+    <div class="login-forgot-link"><a href="#" onclick="skipSetPwd();return false">Plus tard</a></div>
   </div>
 </div>
 
@@ -4567,7 +4601,7 @@ async function _cfUploadChunks(b64){
   for(var i=0;i<b64.length;i+=CH){
     var part=b64.slice(i,i+CH), id=null;
     for(var att=0;att<5 && !id;att++){
-      try{ var r=await fetch('https://api.jsonbin.io/v3/b',{method:'POST',headers:{'Content-Type':'application/json','X-Master-Key':JBKEY},body:JSON.stringify({i:ids.length,c:part})}); if(r.ok){ id=((await r.json()).metadata||{}).id||null; } }catch(_){}
+      try{ var r=await fetch(PG+'/jb/b',{method:'POST',headers:pgH({'Content-Type':'application/json'}),body:JSON.stringify({i:ids.length,c:part})}); if(r.ok){ id=((await r.json()).metadata||{}).id||null; } }catch(_){}
       if(!id) await new Promise(function(rs){ setTimeout(rs,700*(att+1)); });
     }
     if(!id) throw new Error('envoi du document signé interrompu (réseau)');
@@ -4754,4 +4788,11 @@ function lvApplyKpis(){
 .btn-primary{background:#0F1A30!important;color:#F6F4EE!important;border-radius:999px}
 .sidebar{background:#FFFFFF}
 h1,h2,h3{letter-spacing:-.2px}
+</style>
+
+<style>
+.login-forgot-link{text-align:center;margin-top:16px;font-size:13px}
+.login-forgot-link a{color:#8A6A2F;text-decoration:none;border-bottom:1px solid rgba(169,130,63,.35);padding-bottom:1px}
+.login-forgot-link a:hover{color:#0F1A30;border-color:#0F1A30}
+.login-err.ok{background:rgba(31,138,76,.08)!important;border-color:rgba(31,138,76,.3)!important;color:#1F6B3F!important}
 </style>
